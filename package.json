@@ -5,5 +5,11 @@
   "dependencies": {
     "@primer/css": "17.0.1"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "scripts": {
+    "build": "npm --prefix frontend run build",
+    "dev": "make dev",
+    "test": "make test",
+    "start": "make start"
+  }
 }
