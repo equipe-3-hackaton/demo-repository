@@ -196,8 +196,19 @@ def contract(stage, schema, ctx):
     return schema.model_json_schema(), "", lambda value: value
 
 
+def _no_lengths(node):
+    """Retire minLength/maxLength : avec bonsai-2 (llama.cpp), ces bornes de caractères donnent une grammaire
+    énorme qui fait planter le serveur Ollama. Les longueurs restent demandées dans la consigne."""
+    if isinstance(node, dict):
+        return {k: _no_lengths(v) for k, v in node.items() if k not in ("minLength", "maxLength")}
+    if isinstance(node, list):
+        return [_no_lengths(v) for v in node]
+    return node
+
+
 async def run(prompt, schema, model, images, stage, ctx):
     form, instructions, resolve = contract(stage, schema, ctx)
+    form = _no_lengths(form)
     try:
         async with httpx.AsyncClient(
             timeout=cfg.CALL_TIMEOUT, trust_env=False
@@ -209,6 +220,7 @@ async def run(prompt, schema, model, images, stage, ctx):
                     prompt=prompt + "\n" + instructions,
                     format=form,
                     stream=False,
+                    think=False,  # bonsai-2 / qwen : sans réflexion, sinon plusieurs minutes par appel
                     images=[base64.b64encode(raw).decode() for raw in images],
                     options=dict(
                         num_ctx=12288,
@@ -218,9 +230,11 @@ async def run(prompt, schema, model, images, stage, ctx):
                 ),
             )
             response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        raise ProviderError(f"Ollama a refusé la demande : {exc.response.text[:300]}") from exc
     except httpx.HTTPError as exc:
         raise ProviderError(
-            "Ollama indisponible. Vérifier ollama serve et le modèle local avec ollama list."
+            f"Ollama indisponible ({type(exc).__name__}). Vérifier ollama serve et le modèle local avec ollama list."
         ) from exc
     data = response.json()
     if data.get("done_reason") == "length":

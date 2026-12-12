@@ -29,6 +29,8 @@ GEMINI = env("GEMINI_API_KEY")
 IMAGE_REQUESTED = PROVIDERS["image"] == "gemini"
 if IMAGE_REQUESTED and GEMINI:
     MODELS["image"] = MODELS["image"] or "gemini-nano-banana-3"
+elif PROVIDERS["image"] == "drawthings":
+    MODELS["image"] = MODELS["image"] or "flux-drawthings"
 elif env("PLUME_TEST_FIXTURES") != "1":
     PROVIDERS["image"] = "gallery"
 FALLBACK = env("ALLOW_PAID_FALLBACK") == "true"

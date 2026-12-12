@@ -5,7 +5,7 @@ import httpx
 from app import config as cfg
 from app.repositories.sqlite import tx, dump
 from app.services.costs import estimate, total
-from . import antigravity, gemini_api, mock, ollama
+from . import antigravity, drawthings, gemini_api, mock, ollama
 
 PROMPTS = Path(__file__).parents[1] / "prompts"
 
@@ -82,6 +82,7 @@ class Task:
             "demo": "simulation",
             "gemini": "API",
             "ollama": "local",
+            "drawthings": "local",
         }[provider]
         start = time.monotonic()
         usage = {}
@@ -94,6 +95,8 @@ class Task:
                             "Simulation réservée aux tests."
                         )
                     result = await mock.run(stage, context, self.attempt)
+                elif provider == "drawthings":
+                    result, usage = await drawthings.run(context)
                 elif provider == "ollama":
                     result, usage = await ollama.run(
                         prompt, schema, model, images, stage, context
@@ -167,7 +170,7 @@ class Task:
                     duration_ms=int(1000 * (time.monotonic() - start)),
                     usage=usage,
                     estimated_eur=0
-                    if provider in ("demo", "ollama")
+                    if provider in ("demo", "ollama", "drawthings")
                     else api
                     if provider == "gemini"
                     else None,

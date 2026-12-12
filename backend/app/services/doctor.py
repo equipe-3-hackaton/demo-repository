@@ -111,7 +111,7 @@ def diagnostic():
         pass
     for kind, p in providers.items():
         valid = (
-            ["gallery", "gemini"]
+            ["gallery", "gemini", "drawthings"]
             if kind == "image"
             else ["gemini", "ollama", "antigravity"]
         )
