@@ -4,7 +4,7 @@ from fastapi import HTTPException
 from app import config as cfg
 from app.providers.base import Task
 from app.providers.antigravity import ProviderError
-from app.repositories.supabase import tx, state
+from app.repositories.sqlite import tx, state
 from app.services.vocabulary import adapt
 from app.agents import architect, writer, illustrator, reviewer
 
@@ -12,8 +12,13 @@ queue = asyncio.Semaphore(int(cfg.env("MAX_CONCURRENT_RUNS") or 1))
 tasks = {}
 
 
-def enqueue(db, sid, body):
-    story = state(db, sid, True)
+def enqueue(db, sid, body, runtime=None):
+    story = state(db, sid)
+    if (
+        body.expected_revision is not None
+        and body.expected_revision != story["revision"]
+    ):
+        raise HTTPException(409, "Cette histoire a évolué. Ouvrez la dernière lettre.")
     if story["current_chapter"] >= 12:
         raise HTTPException(409, "Saison terminée")
     if db.one(
@@ -22,12 +27,18 @@ def enqueue(db, sid, body):
     ):
         raise HTTPException(409, "Une génération est déjà en cours")
     story["profile"] = adapt(story["profile"], body.feedback)
+    if body.length:
+        story["profile"]["length"] = body.length
     return db.insert(
         "generation_runs",
         story_id=sid,
         number=story["current_chapter"] + 1,
         base_revision=story["revision"],
-        request=dict(body.model_dump(), providers=cfg.PROVIDERS),
+        request=dict(
+            body.model_dump(),
+            providers=runtime["providers"] if runtime else cfg.PROVIDERS,
+            models=runtime["models"] if runtime else cfg.MODELS,
+        ),
         snapshot=story,
         status="queued",
         stage="En attente",
@@ -37,8 +48,8 @@ def enqueue(db, sid, body):
 def update(rid, stage, attempt=0, status="running", error=None, selected=None):
     with tx() as db:
         db.query(
-            """update generation_runs set stage=:stage,status=:status,attempt=greatest(attempt,:attempt),
-              ended_at=case when :status='running' then null else clock_timestamp() end,error=:error,selected_id=:selected
+            """update generation_runs set stage=:stage,status=:status,attempt=max(attempt,:attempt),
+              ended_at=case when :status='running' then null else strftime('%Y-%m-%dT%H:%M:%fZ','now') end,error=:error,selected_id=:selected
               where id=:id and status in ('queued','running')""",
             stage=stage,
             status=status,
@@ -51,8 +62,15 @@ def update(rid, stage, attempt=0, status="running", error=None, selected=None):
 
 async def generate(run):
     req = run["request"]
-    task = Task(run["id"])
+    task = Task(run["id"], req["providers"], req["models"])
     ctx = dict(story=run["snapshot"], choice=req["choice"], issues=[])
+    target = ctx["story"]["profile"]["length"]
+    ctx["writing"] = dict(
+        target_words=target,
+        minimum_words=int(0.85 * target),
+        maximum_words=int(1.20 * target),
+        chapter=run["number"],
+    )
     best = None
     assets = []
     for attempt in range(1, req["max_iterations"] + 1):
@@ -65,7 +83,11 @@ async def generate(run):
         if not targets or targets & {"architect", "writer"}:
             update(task.id, "Rédacteur", attempt)
             ctx["draft"] = await writer.write(task, ctx)
-        update(task.id, "Illustrateur", attempt)
+        update(
+            task.id,
+            "Galerie" if task.providers["image"] == "gallery" else "Illustrateur",
+            attempt,
+        )
         assets = await illustrator.illustrate(task, ctx, assets)
         update(task.id, "Critique", attempt)
         report = await reviewer.review(task, ctx, assets)

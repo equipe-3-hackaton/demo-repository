@@ -10,6 +10,6 @@
     "build": "npm --prefix frontend run build",
     "dev": "make dev",
     "test": "make test",
-    "start": "make serve"
+    "start": "make start"
   }
 }

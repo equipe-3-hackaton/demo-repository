@@ -1,3 +1,4 @@
+import { Create, Draw, Length } from "./creation";
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -16,8 +17,6 @@ import {
   Sparkles,
   Printer,
   Check,
-  X,
-  ImagePlus,
   LibraryBig,
   Activity,
   NotebookText,
@@ -31,7 +30,6 @@ import {
   asset,
   type Detail,
   type Story,
-  type Drawing,
   type Run,
   type Health,
   type Iteration,
@@ -52,7 +50,10 @@ const date = (s: string) =>
     hour: "2-digit",
     minute: "2-digit",
   });
-const chapters = (s: Story) => "Chapitre " + s.current_chapter + " / 12";
+const chapters = (s: Story) =>
+  s.current_chapter
+    ? "Chapitre " + s.current_chapter + " / 12"
+    : "Première lettre";
 const modes: Record<string, string> = {
   text: "Texte",
   image: "Illustration",
@@ -70,12 +71,6 @@ const titles: Record<string, string> = {
   visual: "Visuel",
   reading: "Lecture",
   choice: "Choix",
-};
-const themes: Record<string, string> = {
-  castle: "Le Royaume des Brumes",
-  forest: "La Forêt des Murmures",
-  sea: "Le Secret des Océans",
-  space: "Les Gardiens des Étoiles",
 };
 const feedback: Record<string, string> = {
   hard: "Trop difficile",
@@ -154,9 +149,6 @@ function Back({
   );
 }
 function Header({ page, health }: { page: string; health?: Health }) {
-  const demo = Object.values(health?.providers ?? {}).filter(
-    (x) => x === "demo",
-  ).length;
   return (
     <header>
       <div className="wrap bar">
@@ -185,13 +177,7 @@ function Header({ page, health }: { page: string; health?: Health }) {
         <div className="grow" />
         <button className="mode" onClick={() => go("settings")}>
           <i />
-          {!health
-            ? "Connexion…"
-            : demo === 3
-              ? "Mode démo"
-              : demo
-                ? "Mode mixte"
-                : "Mode réel"}
+          {health?.database ? "SQLite local" : "Connexion…"}
         </button>
         <button
           title="Configuration"
@@ -204,72 +190,35 @@ function Header({ page, health }: { page: string; health?: Health }) {
     </header>
   );
 }
-function Create({ close }: { close: () => void }) {
-  const { busy, act, error } = useAction();
-  return (
-    <div className="shade">
-      <form
-        className="panel modal"
-        onSubmit={(e) => {
-          e.preventDefault();
-          const data = Object.fromEntries(new FormData(e.currentTarget));
-          act(async () => {
-            const s = await api<Story>("stories", data);
-            go("story/" + s.id);
-          });
-        }}
-      >
-        <div className="row">
-          <h2>Nouvelle histoire</h2>
-          <button className="plain" type="button" onClick={close}>
-            <X />
-          </button>
-        </div>
-        <p>
-          Utilisez uniquement des personnages fictifs. L’histoire débute avec
-          une première lettre déjà écrite.
-        </p>
-        <label>
-          Prénom du héros
-          <input name="hero" required maxLength={32} placeholder="Camille" />
-        </label>
-        <label>
-          Univers
-          <select name="theme">
-            {Object.entries(themes).map(([v, t]) => (
-              <option key={v} value={v}>
-                {t}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Niveau de lecture
-          <select name="level">
-            {["CP", "CE1", "CE2", "CM1", "CM2", "6e"].map((t) => (
-              <option key={t}>{t}</option>
-            ))}
-          </select>
-        </label>
-        {error && <p className="alert">{error}</p>}
-        <button disabled={busy} className="primary">
-          Créer l’histoire <ArrowRight />
-        </button>
-      </form>
-    </div>
-  );
-}
 function Library({ history = false }: { history?: boolean }) {
   const load = useLoad<Story[]>("stories", (s) =>
     s.some((i) => active(i.status)),
   );
   const [filter, select] = useState("all"),
-    [search, find] = useState(""),
-    [newStory, create] = useState(false);
+    [search, find] = useState("");
   if (!load.v || load.err) return <Loading load={load} />;
   const all = load.v,
     originals = all.filter((s) => !s.parent_id),
     branches = all.filter((s) => s.parent_id);
+  if (!history && !all.length)
+    return (
+      <section className="welcome">
+        <div className="worlds" aria-hidden="true">
+          {["forest", "castle", "sea"].map((theme) => (
+            <img key={theme} src={asset(theme + ".png")} alt="" />
+          ))}
+        </div>
+        <h1>La première aventure</h1>
+        <p>
+          Choisissez un héros, imaginez sa mission et ajoutez un dessin. Suivez
+          ensuite les agents qui préparent votre lettre à lire à deux.
+        </p>
+        <button className="primary" onClick={() => go("new")}>
+          <Plus />
+          Nouvelle histoire
+        </button>
+      </section>
+    );
   const options = [
     ["all", "Toutes"],
     ["draft", "À générer"],
@@ -309,7 +258,7 @@ function Library({ history = false }: { history?: boolean }) {
               </h1>
               <p>Retrouvez vos héros et préparez leurs prochaines lettres.</p>
             </div>
-            <button className="primary" onClick={() => create(true)}>
+            <button className="primary" onClick={() => go("new")}>
               <Plus />
               Nouvelle histoire
             </button>
@@ -373,7 +322,6 @@ function Library({ history = false }: { history?: boolean }) {
             ))}
           </div>
           {!visible.length && <p>Aucune histoire pour cette sélection.</p>}
-          {newStory && <Create close={() => create(false)} />}
         </>
       )}
       {history ? (
@@ -444,91 +392,9 @@ function HistoryPage({ stories }: { stories: Story[] }) {
     </>
   );
 }
-function Draw({ story, refresh }: { story: Detail; refresh: () => void }) {
-  const [item, set] = useState<Drawing>(),
-    [desc, edit] = useState("");
-  const { act, busy, error } = useAction();
-  return (
-    <div className="panel">
-      <h3>
-        <ImagePlus /> Dessins sur papier
-      </h3>
-      {story.world_elements.map((i) => (
-        <p className="ref" key={i.id}>
-          <img src={asset(i.ref)} />
-          <span>
-            <b>{i.name}</b>
-            <br />
-            {i.description}
-          </span>
-        </p>
-      ))}
-      {item ? (
-        <>
-          <img className="drawing" src={asset(item.ref)} />
-          <b>{item.name}</b>
-          <label>
-            Description à confirmer
-            <textarea value={desc} onChange={(e) => edit(e.target.value)} />
-          </label>
-          <button
-            disabled={busy || !desc.trim()}
-            onClick={() =>
-              act(async () => {
-                await api(
-                  "stories/" + story.id + "/creations/" + item.id + "/confirm",
-                  { description: desc },
-                );
-                set(undefined);
-                refresh();
-              })
-            }
-          >
-            Confirmer le dessin
-          </button>
-        </>
-      ) : (
-        <details>
-          <summary>Ajouter un dessin fictif</summary>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const data = new FormData(e.currentTarget);
-              act(async () => {
-                const d = await api<Drawing>(
-                  "stories/" + story.id + "/creations",
-                  data,
-                );
-                set(d);
-                edit(d.description);
-              });
-            }}
-          >
-            <p>
-              Sans photo ni donnée personnelle. PNG, JPEG ou WebP, 8 Mo maximum.
-            </p>
-            <input
-              required
-              name="name"
-              placeholder="Nom de la création"
-              maxLength={60}
-            />
-            <input
-              required
-              type="file"
-              name="file"
-              accept="image/png,image/jpeg,image/webp"
-            />
-            <button disabled={busy}>Analyser</button>
-          </form>
-        </details>
-      )}
-      {error && <p className="alert">{error}</p>}
-    </div>
-  );
-}
 function StoryPage({ id }: { id: string }) {
-  const health = useLoad<Health>("health");
+  const [length, resize] = useState(0);
+  const [uploading, pending] = useState(false);
   const load = useLoad<Detail>("stories/" + id, (s) =>
     active(s.runs[0]?.status),
   );
@@ -538,14 +404,22 @@ function StoryPage({ id }: { id: string }) {
   const { act, busy, error } = useAction();
   if (!load.v || load.err) return <Loading load={load} />;
   const s = load.v,
-    last = s.chapters.at(-1)!.draft,
+    last = s.chapters.at(-1)?.draft,
     p = s.profile;
-  const choice = pick === 2 ? free.trim() : last.choices[pick],
-    body = { choice, feedback: level || p.feedback };
-  const locked = busy || active(s.runs[0]?.status);
+  const choice = !last
+      ? p.quest
+      : pick === 2
+        ? free.trim()
+        : last.choices[pick],
+    body = {
+      choice,
+      feedback: level || p.feedback,
+      length: length || p.length,
+    };
+  const locked = busy || uploading || active(s.runs[0]?.status);
   function start(pair = false) {
     act(async () => {
-      if (pair) {
+      if (pair && last) {
         const runs = await api<{ run_id: string }[]>(
           "stories/" + id + "/compare",
           { ...body, choice: last.choices[0] },
@@ -592,48 +466,52 @@ function StoryPage({ id }: { id: string }) {
                 ? "Saison terminée"
                 : "Préparer le chapitre " + (s.current_chapter + 1)}
             </h2>
-            <p>{last.summary}</p>
+            <p>{last?.summary || p.quest}</p>
             {s.current_chapter < 12 && (
               <>
-                <h4>Quel choix a fait {s.hero} ?</h4>
-                {[...last.choices, "Une autre idée"].map((c, i) => (
-                  <button
-                    key={i}
-                    onClick={() => choose(i)}
-                    className={"choice " + (pick === i ? "selected" : "")}
-                  >
-                    <i />
-                    {c}
-                  </button>
-                ))}
-                {pick === 2 && (
-                  <input
-                    maxLength={150}
-                    value={free}
-                    placeholder="Saisir une proposition fictive"
-                    onChange={(e) => enter(e.target.value)}
-                  />
+                {last && (
+                  <>
+                    <h4>Quel choix a fait {s.hero} ?</h4>
+                    {[...last.choices, "Une autre idée"].map((c, i) => (
+                      <button
+                        key={i}
+                        onClick={() => choose(i)}
+                        className={"choice " + (pick === i ? "selected" : "")}
+                      >
+                        <i />
+                        {c}
+                      </button>
+                    ))}
+                    {pick === 2 && (
+                      <input
+                        maxLength={150}
+                        value={free}
+                        placeholder="Saisir une proposition fictive"
+                        onChange={(e) => enter(e.target.value)}
+                      />
+                    )}
+                    <h4>Comment s’est passée la lecture ?</h4>
+                    <div className="pills">
+                      {Object.entries(feedback).map(([k, t]) => (
+                        <button
+                          key={k}
+                          className={
+                            (level || p.feedback) === k ? "chosen" : ""
+                          }
+                          onClick={() => change(k)}
+                        >
+                          {t}
+                        </button>
+                      ))}
+                    </div>
+                  </>
                 )}
-                <h4>Comment s’est passée la lecture ?</h4>
-                <div className="pills">
-                  {Object.entries(feedback).map(([k, t]) => (
-                    <button
-                      key={k}
-                      className={(level || p.feedback) === k ? "chosen" : ""}
-                      onClick={() => change(k)}
-                    >
-                      {t}
-                    </button>
-                  ))}
-                </div>
-                {health.v &&
-                  (health.v.paid_fallback ||
-                    Object.values(health.v.providers).includes("gemini")) && (
-                    <p className="notice">
-                      Gemini API est activée. Des frais sont possibles, y
-                      compris pour les corrections et l’archivage.
-                    </p>
-                  )}
+                <Length value={length || p.length} change={resize} />
+                {uploading && (
+                  <p className="notice">
+                    Confirmez ou retirez le dessin avant de lancer la rédaction.
+                  </p>
+                )}
                 <div className="actions">
                   <button
                     className="primary"
@@ -643,15 +521,18 @@ function StoryPage({ id }: { id: string }) {
                     <Sparkles />
                     Générer la lettre
                   </button>
-                  <button disabled={locked} onClick={() => start(true)}>
-                    <GitFork />
-                    Comparer les deux choix
-                  </button>
+                  {last && (
+                    <button disabled={locked} onClick={() => start(true)}>
+                      <GitFork />
+                      Comparer les deux choix
+                    </button>
+                  )}
                 </div>
-                <small>
-                  La comparaison génère deux branches indépendantes et peut
-                  doubler la consommation.
-                </small>
+                {last && (
+                  <small>
+                    Les deux branches conservent chacune leur propre mémoire.
+                  </small>
+                )}
                 {error && <p className="alert">{error}</p>}
               </>
             )}
@@ -681,6 +562,12 @@ function StoryPage({ id }: { id: string }) {
           </div>
         </div>
         <aside>
+          <Draw
+            story={s}
+            refresh={load.refresh}
+            disabled={busy || active(s.runs[0]?.status)}
+            onPending={pending}
+          />
           <div className="panel">
             <h3>
               <BookOpen /> Profil de lecture
@@ -689,6 +576,13 @@ function StoryPage({ id }: { id: string }) {
               {p.level} · {p.line} mots par réplique · {p.new} nouveaux mots ·{" "}
               {p.font} pt
             </p>
+            {p.age && (
+              <p>
+                {p.age} ans · {p.tone} · {p.personality}
+                <br />
+                {p.interests}
+              </p>
+            )}
             <small>
               Mots rencontrés ·{" "}
               {s.vocab_seen.map((v) => v.word).join(", ") ||
@@ -710,7 +604,6 @@ function StoryPage({ id }: { id: string }) {
               </p>
             ))}
           </div>
-          <Draw story={s} refresh={load.refresh} />
         </aside>
       </div>
     </>
@@ -725,23 +618,27 @@ function Letter({ run, it }: { run: Run; it: Iteration }) {
           <div className="row">
             <b>{s.universe}</b>
             <small>
-              Chapitre {run.number} · {i + 1}/2
+              Chapitre {run.number} · {i + 1}/{it.pages.length}
             </small>
           </div>
           {!i && <h2>{it.draft.title}</h2>}
-          <div className="scene">
-            <img
-              src={asset(it.assets[i].name)}
-              alt={i ? "Deuxième scène" : "Première scène"}
-            />
-            {it.assets[i].fixture && i === 0 && s.world_elements.length > 0 && (
-              <div className="inset">
-                {s.world_elements.slice(0, 3).map((e) => (
-                  <img key={e.id} src={asset(e.ref)} alt={e.name} />
-                ))}
-              </div>
-            )}
-          </div>
+          {it.assets[i] && (
+            <div className="scene">
+              <img
+                src={asset(it.assets[i].name)}
+                alt={i ? "Deuxième scène" : "Première scène"}
+              />
+              {it.assets[i].fixture &&
+                i === 0 &&
+                s.world_elements.length > 0 && (
+                  <div className="inset">
+                    {s.world_elements.slice(0, 3).map((e) => (
+                      <img key={e.id} src={asset(e.ref)} alt={e.name} />
+                    ))}
+                  </div>
+                )}
+            </div>
+          )}
           {lines.map((l, n) =>
             l.speaker === "child" ? (
               <p
@@ -756,7 +653,7 @@ function Letter({ run, it }: { run: Run; it: Iteration }) {
               <p key={n}>{l.text}</p>
             ),
           )}
-          {i === 1 && (
+          {i === it.pages.length - 1 && (
             <>
               {it.draft.choices.length > 0 && (
                 <>
@@ -798,7 +695,14 @@ function Review({ id }: { id: string }) {
       load.refresh();
     });
   }
-  const partial = Object.values(r.request.providers).includes("demo");
+  const gallery = r.request.providers.image === "gallery";
+  const pipeline = [
+    ["Scénariste", "architect"],
+    ["Rédacteur", "writer"],
+    ...(gallery ? [] : [["Illustrateur", "illustrator"]]),
+    ["Critique", gallery ? "text_review" : "reviewer"],
+    ["Archiviste", "archivist"],
+  ];
   return (
     <>
       <Back path={"story/" + s.id}>
@@ -809,8 +713,8 @@ function Review({ id }: { id: string }) {
         <Badge status={r.status} />
       </div>
       <p>
-        {r.request.choice} · {r.duration.toFixed(1)} s · {r.calls.length} appels
-        · Coût API {euro(r.cost)}
+        {r.request.choice} · {r.duration.toFixed(1)} s · {r.calls.length} appel
+        {r.calls.length !== 1 ? "s" : ""} · Coût API {euro(r.cost)}
       </p>
       {r.calls.some((c) => c.provider === "antigravity") && (
         <p>Antigravity · usage de l’abonnement · coût marginal inconnu</p>
@@ -825,17 +729,41 @@ function Review({ id }: { id: string }) {
           Basculement autorisé vers Gemini API · consulter les coûts du journal.
         </p>
       )}
-      {partial && (
-        <p className="notice">
-          {Object.values(r.request.providers).every((v) => v === "demo")
-            ? "Simulation complète"
-            : "Simulation partielle"}{" "}
-          ·{" "}
-          {Object.entries(r.request.providers)
-            .map(([k, v]) => modes[k] + " – " + v)
-            .join(" · ")}
-        </p>
-      )}
+      <div className="pipeline">
+        {pipeline.map(([name, stage], i) => {
+          const done = r.calls.some(
+            (c) => c.stage === stage && c.status === "ok",
+          );
+          const current =
+            (active(r.status) && name === r.stage) ||
+            (busy && name === "Archiviste");
+          return (
+            <div
+              key={stage}
+              className={current ? "working" : done ? "done" : ""}
+            >
+              <span>
+                {current ? (
+                  <LoaderCircle className="spin" />
+                ) : done ? (
+                  <Check />
+                ) : (
+                  i + 1
+                )}
+              </span>
+              {name}
+            </div>
+          );
+        })}
+      </div>
+      <p className="engine">
+        {r.request.providers.text === "ollama"
+          ? "IA locale · Ollama"
+          : r.request.providers.text}{" "}
+        {r.request.models?.text}
+        {gallery &&
+          " · Illustrations de la galerie · Critique du texte uniquement"}
+      </p>
       {active(r.status) && (
         <div className="panel row">
           <LoaderCircle className="spin" />
@@ -856,14 +784,15 @@ function Review({ id }: { id: string }) {
       )}
       <details className="panel journal" open={active(r.status)}>
         <summary>
-          <Activity /> Journal des agents · {r.calls.length} appels
+          <Activity /> Journal des agents · {r.calls.length} appel
+          {r.calls.length !== 1 ? "s" : ""}
         </summary>
         {r.calls.map((c, i) => (
           <div className="fact" key={i}>
             <span>
               <b>{titles[c.stage]}</b> · {c.provider} / {c.model}
               <br />
-              {c.billing_mode} · {c.status} ·{" "}
+              Passage {c.attempt} · {c.billing_mode} · {c.status} ·{" "}
               {(c.duration_ms / 1000).toFixed(2)} s
               {c.usage.total_tokens != null &&
                 " · " + c.usage.total_tokens + " tokens"}
@@ -896,6 +825,9 @@ function Review({ id }: { id: string }) {
                 </button>
               ))}
             </div>
+            <small>
+              {it.report.word_count} mots · {it.pages.length} feuillets
+            </small>
             <button onClick={() => window.print()}>
               <Printer />
               Imprimer / PDF
@@ -916,13 +848,15 @@ function Review({ id }: { id: string }) {
                       : "Sous le seuil"}{" "}
                   · Sécurité {it.report.safety_pass ? "validée" : "refusée"}
                 </p>
-                {Object.entries(it.report.scores).map(([k, v]) => (
-                  <div className="score" key={k}>
-                    <span>{titles[k]}</span>
-                    <meter min={0} max={10} value={v} />
-                    <b>{v}/10</b>
-                  </div>
-                ))}
+                {Object.entries(it.report.scores).map(([k, v]) =>
+                  v == null ? null : (
+                    <div className="score" key={k}>
+                      <span>{titles[k]}</span>
+                      <meter min={0} max={10} value={v} />
+                      <b>{v}/10</b>
+                    </div>
+                  ),
+                )}
                 <p>
                   Nouveaux mots · {it.report.vocab.new.join(", ") || "Aucun"}
                 </p>
@@ -981,7 +915,7 @@ function Review({ id }: { id: string }) {
                 <h3>Illustrations</h3>
                 <p>
                   {it.assets[0].fixture
-                    ? "Images fixes de démonstration. Les dessins sont montrés en médaillon sur la première scène."
+                    ? "Images de la galerie. Les dessins sont montrés en médaillon sur la première scène."
                     : "Scènes générées avec références."}
                 </p>
                 {s.world_elements.map((e) => (
@@ -1057,24 +991,32 @@ function SettingsPage({ health: h }: { health: Health }) {
         {Object.entries(h.providers).map(([k, v]) => (
           <div key={k} className="fact">
             {modes[k]}
-            <b>{v}</b>
+            <b>
+              {v === "gallery" ? "Galerie locale" : v} {h.models[k]}
+            </b>
           </div>
         ))}
         <div className="fact">
-          PostgreSQL<b>{h.database ? "Connecté" : "Indisponible"}</b>
+          SQLite · data/plume.sqlite3
+          <b>{h.database ? "Connecté" : "Indisponible"}</b>
         </div>
         <div className="fact">
-          Supabase
+          Antigravity CLI
+          <b>{h.quota ? "Connecté" : h.agy ? "Installé" : "Absent"}</b>
+        </div>
+        <div className="fact">
+          Quota du CLI Antigravity
           <b>
-            {h.supabase === null
-              ? "Non configuré"
-              : h.supabase
-                ? "Connecté"
-                : "Hors connexion"}
+            {h.quota
+              ? (h.quota.remaining * 100).toLocaleString("fr-FR", {
+                  maximumFractionDigits: 2,
+                }) +
+                " % restant" +
+                (h.quota.reset
+                  ? " · renouvellement le " + date(h.quota.reset)
+                  : "")
+              : "Inconnu"}
           </b>
-        </div>
-        <div className="fact">
-          Antigravity CLI<b>{h.agy ? "Installé" : "Absent"}</b>
         </div>
         <div className="fact">
           Clé Gemini API<b>{h.gemini_key ? "Présente" : "Absente"}</b>
@@ -1082,6 +1024,42 @@ function SettingsPage({ health: h }: { health: Health }) {
         <div className="fact">
           Basculement payant<b>{h.paid_fallback ? "Autorisé" : "Désactivé"}</b>
         </div>
+        {h.providers.image === "gallery" ? (
+          <div className="notice">
+            <h3>Créer les illustrations avec Gemini</h3>
+            <p>
+              Pour générer deux scènes par lettre, utilisez une clé{" "}
+              <a
+                href="https://aistudio.google.com/apikey"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Google AI Studio
+              </a>{" "}
+              avec facturation activée.
+            </p>
+            <p>
+              Dans le fichier <code>.env</code>,{" "}
+              {h.image_requested
+                ? ""
+                : "définissez IMAGE_PROVIDER=gemini_api, puis "}
+              renseignez <code>GEMINI_API_KEY</code> et redémarrez Plume. Le
+              modèle par défaut est Nano Banana 3.
+            </p>
+            <p>
+              Les descriptions, les références visuelles et les dessins
+              confirmés seront transmis à Google. Chaque nouvelle génération
+              peut être facturée.
+            </p>
+          </div>
+        ) : (
+          h.providers.image === "gemini" && (
+            <p className="notice">
+              Illustrations Gemini activées. Deux scènes par lettre, avec des
+              appels supplémentaires possibles en cas de correction.
+            </p>
+          )
+        )}
         {h.errors.map((e) => (
           <p key={e} className="alert">
             {e}
@@ -1100,11 +1078,57 @@ function App() {
   }, []);
   const [page, id, b] = hash.slice(2).split("/");
   const load = useLoad<Health>("health");
+  const h = load.v;
+  useEffect(() => {
+    if (page === "new" || page === "settings" || page === "story")
+      load.refresh();
+  }, [page]);
   return (
     <>
       <Header page={page} health={load.v} />
       <main className="wrap" key={hash}>
-        {page === "settings" ? (
+        {h && !["run", "compare", "settings", "history"].includes(page) && (
+          <div className={h.errors.length ? "alert" : "engine row"}>
+            {h.errors.length ? (
+              h.errors.join(" · ")
+            ) : (
+              <span>
+                <b>
+                  {h.providers.text === "ollama"
+                    ? "IA locale · Ollama"
+                    : h.providers.text === "antigravity"
+                      ? "Antigravity CLI"
+                      : "Génération · " + h.providers.text}{" "}
+                  {h.models.text}
+                </b>
+                {h.quota?.remaining === 0 &&
+                  " · Quota Antigravity épuisé" +
+                    (h.quota.reset ? " jusqu’au " + date(h.quota.reset) : "")}
+                {h.providers.image === "gemini"
+                  ? " · Illustrations Gemini avec envoi des références et dessins à Google"
+                  : h.providers.image === "gallery" &&
+                    " · Illustrations de la galerie"}
+                {h.quota &&
+                  h.quota.remaining > 0 &&
+                  h.providers.text === "ollama" &&
+                  " · Quota Antigravity faible (" +
+                    (100 * h.quota.remaining).toLocaleString("fr-FR", {
+                      maximumFractionDigits: 2,
+                    }) +
+                    " %)"}
+                {(h.paid_fallback ||
+                  Object.values(h.providers).includes("gemini")) &&
+                  " · Frais API possibles"}
+              </span>
+            )}
+            <button className="plain" onClick={() => go("settings")}>
+              Configuration <ChevronRight />
+            </button>
+          </div>
+        )}
+        {page === "new" ? (
+          <Create go={go} />
+        ) : page === "settings" ? (
           load.v ? (
             <SettingsPage health={load.v} />
           ) : (

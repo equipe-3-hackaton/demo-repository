@@ -1,37 +1,26 @@
 import asyncio
 from io import BytesIO
 import time
-import uuid
 import pytest
 from PIL import Image
 from fastapi.testclient import TestClient
 from app import config as cfg
 from app.main import app
-from app.repositories import supabase as repo
+from app.repositories import sqlite as repo
 from app.agents import archivist
 from app.providers import mock
 from app.services import canon, vocabulary, costs, images
 
 
 @pytest.fixture(scope="module")
-def db_setup():
-    previous = repo.engine, repo.schema, cfg.DATABASE, cfg.PROVIDERS
-    cfg.DATABASE = None
-    cfg.PROVIDERS = dict(text="demo", image="demo", vision="demo")
-    repo.engine = repo.connect(None)
-    repo.schema = "test_" + uuid.uuid4().hex
-    from app import local
-
-    local.DATABASE = None
-    local.manage()
-    repo.migrate()
-    repo.seed()
+def db_setup(tmp_path_factory):
+    previous = cfg.DATA
+    cfg.DATA = tmp_path_factory.mktemp("db")
     repo.migrate()
     repo.seed()
     with TestClient(app) as client:
         yield client
-    repo.engine.dispose()
-    repo.engine, repo.schema, cfg.DATABASE, cfg.PROVIDERS = previous
+    cfg.DATA = previous
 
 
 @pytest.fixture
@@ -107,7 +96,6 @@ def test_two_branches(client):
     )
     chapter = post(client, "runs/" + a["id"] + "/approve", approval(a))
     assert post(client, "runs/" + a["id"] + "/approve", approval(a)) == chapter
-    repo.engine.dispose()
     after = get(client, "stories/" + a["story_id"])
     assert after["revision"] == 1 and after["current_chapter"] == 5
     assert after["relationships"] and after["vocab_seen"] and len(after["facts"]) == 3
@@ -139,9 +127,15 @@ def test_atomic(client, monkeypatch):
 
 def test_failures(client, monkeypatch):
     sid = branch(client)
-    rid = launch(client, sid)
-    post(client, "stories/" + sid + "/runs", dict(choice="bis"), 409)
-    assert post(client, "runs/" + rid + "/cancel")["status"] == "cancelled"
+
+    async def pending(*args):
+        await asyncio.Event().wait()
+
+    with monkeypatch.context() as m:
+        m.setattr(mock, "run", pending)
+        rid = launch(client, sid)
+        post(client, "stories/" + sid + "/runs", dict(choice="bis"), 409)
+        assert post(client, "runs/" + rid + "/cancel")["status"] == "cancelled"
     assert wait(client, launch(client, sid, max_iterations=1))["status"] == "failed"
     for error in (TimeoutError(), PermissionError(), None):
 
@@ -157,7 +151,6 @@ def test_failures(client, monkeypatch):
 
 
 def test_upload(client, monkeypatch, tmp_path):
-    monkeypatch.setattr(cfg, "DATA", tmp_path)
     sid = branch(client)
     url = "/api/stories/" + sid + "/creations"
     assert (
@@ -321,7 +314,7 @@ def test_gemini_images(monkeypatch):
 
 
 def test_fk_and_closed_season(client):
-    from sqlalchemy.exc import IntegrityError
+    from sqlite3 import IntegrityError
 
     sid = branch(client)
     source = get(client, "stories/" + leo(client))["chapters"][0]["id"]
@@ -342,26 +335,6 @@ def test_fk_and_closed_season(client):
     post(client, "stories/" + sid + "/runs", dict(choice="encore"), 409)
 
 
-def test_storage(monkeypatch):
-    monkeypatch.setattr(cfg, "DATABASE", "test")
-    monkeypatch.setattr(cfg, "URL", "https://example.invalid")
-    monkeypatch.setattr(cfg, "KEY", "test")
-    from types import SimpleNamespace
-
-    sent = {}
-
-    def request(method, url, headers, content, timeout):
-        assert headers["x-upsert"] == "false"
-        if method == "POST":
-            assert url not in sent
-            sent[url] = content
-        return SimpleNamespace(content=sent[url], raise_for_status=lambda: None)
-
-    monkeypatch.setattr(images.httpx, "request", request)
-    raw = images.read("cat.png")
-    assert images.read(images.save(raw)) == raw
-
-
 def test_other_worlds(client):
     for story in get(client, "stories")[1:4]:
         run = wait(client, launch(client, story["id"]))
@@ -370,22 +343,184 @@ def test_other_worlds(client):
         assert refs[0]["name"] != refs[1]["name"]
 
 
-def test_local_override():
-    import os
-    import subprocess
-    import sys
+@pytest.mark.parametrize("length", [350, 500, 700])
+def test_questionnaire_to_last_letter(client, length):
+    import json
 
-    env = dict(
-        os.environ,
-        PLUME_LOCAL_DB="true",
-        DATABASE_URL="postgresql://example.invalid/database",
+    answers = dict(
+        hero="Ari",
+        theme="forest",
+        level="CE2",
+        age=9,
+        reading="steady",
+        interests="les papillons",
+        quest="Réveiller le hibou",
+        length=length,
     )
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "from app import config; assert config.LOCAL_ONLY and not config.DATABASE",
-        ],
-        env=env,
-        check=True,
+    result = client.post("/api/stories/start", data={"profile": json.dumps(answers)})
+    assert result.status_code == 202
+    sid = result.json()["story_id"]
+    rid = result.json()["run_id"]
+    for chapter in range(1, 13):
+        run = wait(client, rid)
+        assert run["number"] == chapter and run["status"] == "needs_review", (
+            chapter,
+            run["error"],
+            [
+                (it["report"]["word_count"], it["report"]["issues"])
+                for it in run["iterations"]
+            ],
+        )
+        it = run["iterations"][-1]
+        assert it["report"]["word_count"] >= length * 0.85
+        body = " ".join(s["text"] for s in it["draft"]["segments"])
+        if chapter == 1:
+            assert answers["interests"] in body and answers["quest"] in body
+            assert not run["snapshot"]["chapters"]
+        else:
+            assert run["request"]["choice"] in body
+        post(client, f"runs/{rid}/approve", approval(run))
+        if chapter == 12:
+            assert not it["draft"]["choices"]
+        else:
+            rid = post(
+                client,
+                "stories/" + sid + "/runs",
+                dict(choice=it["draft"]["choices"][chapter % 2]),
+                202,
+            )["run_id"]
+    assert get(client, "stories/" + sid)["current_chapter"] == 12
+
+
+def test_first_call_uses_selected_provider_on_quota_error(client, monkeypatch):
+    from app.providers import antigravity
+
+    sid = branch(client)
+    monkeypatch.setitem(cfg.PROVIDERS, "text", "antigravity")
+    monkeypatch.setattr("app.services.doctor.shutil.which", lambda _: "agy")
+
+    async def quota(*args):
+        raise antigravity.ProviderError("Quota Antigravity atteint.")
+
+    monkeypatch.setattr(antigravity, "run", quota)
+    run = wait(client, launch(client, sid))
+    assert run["status"] == "failed" and "Quota" in run["error"]
+    assert run["iterations"] == []
+    assert [c["provider"] for c in run["calls"]] == ["antigravity"]
+    assert get(client, "stories/" + sid)["revision"] == 0
+
+
+def test_quota_route(client, monkeypatch):
+    from app.services import doctor
+
+    monkeypatch.setitem(cfg.PROVIDERS, "text", "antigravity")
+    monkeypatch.setitem(cfg.PROVIDERS, "vision", "antigravity")
+    monkeypatch.setitem(cfg.PROVIDERS, "image", "gallery")
+    monkeypatch.setattr(doctor, "current_quota", lambda: dict(remaining=0))
+    monkeypatch.setattr(doctor.ollama, "available", lambda: {cfg.LOCAL_MODEL})
+    monkeypatch.delenv("VISION_PROVIDER", raising=False)
+    h = get(client, "health")
+    assert h["providers"] == dict(text="ollama", image="gallery", vision="ollama")
+    assert h["models"]["text"] == cfg.LOCAL_MODEL and not h["errors"]
+    monkeypatch.setattr(
+        doctor, "current_quota", lambda: dict(remaining=0.0035, window="weekly")
     )
+    assert get(client, "health")["providers"]["text"] == "ollama"
+    monkeypatch.setattr(doctor.ollama, "available", lambda: set())
+    post(client, "stories/" + branch(client) + "/runs", dict(choice="Ouvrir"), 409)
+    monkeypatch.setattr(doctor, "current_quota", lambda: dict(remaining=0.1))
+    assert get(client, "health")["providers"]["text"] == "antigravity"
+
+
+def test_empty_startup(tmp_path, monkeypatch):
+    monkeypatch.setattr(cfg, "DATA", tmp_path)
+    with TestClient(app) as c:
+        assert get(c, "stories") == []
+
+
+def test_nano_banana_sdk(monkeypatch):
+    import base64, json, httpx
+    from app.providers import gemini_api
+
+    monkeypatch.setattr(cfg, "GEMINI", "fake")
+    refs = [images.read("castle.png"), images.read("cat.png")]
+
+    async def transport(self, request, *args, **kwargs):
+        body = json.loads(request.content)
+        assert request.url.path.endswith("/interactions") and body["store"] is False
+        assert body["response_format"] == dict(
+            type="image", aspect_ratio="3:2", image_size="1K"
+        )
+        content = body["input"][0]["content"]
+        assert [base64.b64decode(v["data"]) for v in content[1:]] == refs
+        return httpx.Response(
+            200,
+            request=request,
+            json={
+                "id": "local",
+                "status": "completed",
+                "output_image": {
+                    "type": "image",
+                    "mime_type": "image/png",
+                    "data": base64.b64encode(refs[0]).decode(),
+                },
+                "usage": {
+                    "total_input_tokens": 11,
+                    "total_output_tokens": 29,
+                    "total_tokens": 40,
+                },
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", transport)
+    data, usage = asyncio.run(
+        gemini_api.run("test", None, "gemini-nano-banana-3", refs)
+    )
+    assert data == refs[0] and usage["images"] == 1 and usage["total_tokens"] == 40
+
+
+def test_local_review_preserves_safety_decision():
+    from app.providers.ollama import contract
+    from app.schemas import Review
+
+    story = {"facts": []}
+    _, _, resolve = contract(
+        "text_review",
+        Review,
+        dict(story=story, draft={"segments": [{"text": "Une aventure."}]}),
+    )
+    for decision, safe in [("adapté aux enfants", True), ("contenu inadapté", False)]:
+        result = Review.model_validate(
+            resolve(
+                dict(
+                    scores=dict(engagement=9, reading=7, canon=10, choice=9),
+                    securite=decision,
+                    justification_securite="Justification",
+                    remarques_editoriales=[],
+                )
+            )
+        )
+        assert result.safety_pass is safe
+        assert (
+            any(
+                issue.blocking and issue.category == "safety" for issue in result.issues
+            )
+            is not safe
+        )
+
+
+def test_gallery_no_fake_calls_or_visual_grade(client, monkeypatch):
+    monkeypatch.setitem(cfg.PROVIDERS, "image", "gallery")
+    original = mock.run
+
+    async def simulated(stage, context, attempt):
+        assert stage != "illustrator"
+        return await original(
+            "reviewer" if stage == "text_review" else stage, context, attempt
+        )
+
+    monkeypatch.setattr(mock, "run", simulated)
+    run = wait(client, launch(client, branch(client)))
+    assert run["status"] == "needs_review"
+    assert {c["stage"] for c in run["calls"]} == {"architect", "writer", "text_review"}
+    assert run["iterations"][-1]["report"]["scores"]["visual"] is None

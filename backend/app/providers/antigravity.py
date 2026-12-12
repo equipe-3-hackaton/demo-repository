@@ -40,6 +40,8 @@ async def run(prompt, schema, model, images):
                 cfg.AGY,
                 "-p",
                 prompt,
+                "--effort",
+                "low",
                 "--output-format",
                 "json",
                 "--json-schema",
@@ -53,15 +55,10 @@ async def run(prompt, schema, model, images):
             ]
             if model:
                 args.extend(["--model", model])
-            env = {
-                k: os.environ[k]
-                for k in ("PATH", "HOME", "USER", "LANG", "SYSTEMROOT")
-                if k in os.environ
-            }
             proc = await asyncio.create_subprocess_exec(
                 *args,
                 cwd=cwd,
-                env=env,
+                env=cli_env(),
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -97,3 +94,44 @@ async def run(prompt, schema, model, images):
                 duration_seconds=result.get("duration_seconds"),
             )
             return result.get("structured_output"), usage
+
+
+def cli_env():
+    return {
+        k: os.environ[k]
+        for k in ("PATH", "HOME", "USER", "LANG", "SYSTEMROOT")
+        if k in os.environ
+    }
+
+
+def quota():
+    """Only keep quota counters. Never expose the CLI account or its raw output."""
+    import subprocess
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="plume-usage-") as cwd:
+            usage = subprocess.run(
+                [cfg.AGY, "usage", "--json"],
+                env=cli_env(),
+                cwd=cwd,
+                capture_output=True,
+                timeout=8,
+                check=True,
+            )
+        groups = json.loads(usage.stdout)["command"]["data"]["groups"]
+        buckets = [
+            b
+            for g in groups
+            if g["name"] == "Gemini Models"
+            for b in g["buckets"]
+            if isinstance(b.get("remaining_fraction"), (int, float))
+        ]
+        if buckets:
+            b = min(buckets, key=lambda x: x["remaining_fraction"])
+            return dict(
+                remaining=b["remaining_fraction"],
+                reset=b.get("reset_time"),
+                window=b.get("window"),
+            )
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        return None

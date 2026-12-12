@@ -1,6 +1,5 @@
 import asyncio
 from app.services import images
-from app import config as cfg
 
 
 async def illustrate(task, ctx, previous):
@@ -18,30 +17,44 @@ async def illustrate(task, ctx, previous):
             continue
         selected = [refs[k] for k in scene["character_ids"] + scene["element_ids"]]
         names = [ref["ref"] for ref in selected]
-        inputs = [await asyncio.to_thread(images.read, name) for name in names]
-        prompt = dict(scene=scene, refs=selected, index=i, corrections=repairs)
-        simulated = cfg.PROVIDERS["image"] == "demo"
-        result = await task.call(
-            "illustrator",
-            None,
-            dict(prompt, story=story, choice=ctx["choice"]) if simulated else prompt,
-            "image",
-            inputs,
+        prompt = dict(
+            scene=scene["description"],
+            refs=[
+                {
+                    k: v
+                    for k, v in ref.items()
+                    if k in ("name", "traits", "role", "description")
+                }
+                for ref in selected
+            ],
+            index=i,
+            corrections=[r["correction"] for r in repairs],
         )
-        name = (
-            result
-            if simulated
-            else await asyncio.to_thread(images.save, images.clean(result))
-        )
+        gallery = task.providers["image"] in ("demo", "gallery")
+        if gallery:
+            theme = story["theme"]
+            name = (
+                (
+                    ("queen.png" if "reine" in ctx["choice"].lower() else "trap.png")
+                    if i == 1
+                    else "castle.png"
+                )
+                if theme == "castle"
+                else theme + ("a.png" if i == 1 else "b.png")
+            )
+        else:
+            inputs = [await asyncio.to_thread(images.read, name) for name in names]
+            result = await task.call("illustrator", None, prompt, "image", inputs)
+            name = await asyncio.to_thread(images.save, images.clean(result))
         assets.append(
             dict(
                 name=name,
                 scene=scene,
                 refs=names,
-                fixture=simulated,
+                fixture=gallery,
                 prompt=prompt,
                 version=1,
-                model=cfg.MODELS["image"],
+                model=task.models["image"],
             )
         )
     return assets

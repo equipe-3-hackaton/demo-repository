@@ -1,10 +1,11 @@
 """Récits de démonstration déterministes, sans appel externe."""
 
 import asyncio
+from app.services.stories import OPENINGS, compose, continuation, path_choices
 
 
 async def run(stage, ctx, attempt):
-    await asyncio.sleep(0.12)
+    await asyncio.sleep(0)
     if stage == "drawing":
         return dict(
             description="Création sur papier. Description à préciser par l’adulte (vision simulée)."
@@ -16,7 +17,10 @@ async def run(stage, ctx, attempt):
     last = story["current_chapter"] == 11
     choice = ctx.get("choice", "")
     queen = "reine" in choice.lower()
-    branch = choice == story["chapters"][-1]["draft"]["choices"][-1]
+    branch = (
+        bool(story["chapters"])
+        and choice == story["chapters"][-1]["draft"]["choices"][-1]
+    )
     if stage == "architect":
         if castle:
             title = "Le secret de la reine" if queen else "La trappe qui chante"
@@ -41,6 +45,12 @@ async def run(stage, ctx, attempt):
                 + ". Un chemin se trace à l’encre d’or.",
                 "Au bout du trait, une petite lumière bat au rythme de son cœur.",
             ]
+        if not story["current_chapter"]:
+            title, events = OPENINGS[story["theme"]]
+        elif story["profile"].get("quest") or story["chapters"][-1]["draft"].get(
+            "segments"
+        ):
+            title, events = continuation(story, choice, branch)
         if last:
             title = "Le chemin du retour"
             events = [
@@ -75,41 +85,7 @@ async def run(stage, ctx, attempt):
                 character_id=child if kid else None,
             )
 
-        segments = [
-            line(p["consequence"] + " " + p["events"][0]),
-            line("Regarde, ça brille !", True),
-        ]
-        if castle:
-            segments.append(
-                line(
-                    ("Moustache aboie." if attempt == 1 else "Moustache miaule.")
-                    + " Sa patte frôle un fil d’or."
-                )
-            )
-        for e in story["world_elements"]:
-            segments.append(
-                line(
-                    e["name"]
-                    + " prend vie sur la feuille et indique le chemin à "
-                    + hero
-                    + "."
-                )
-            )
-        segments.extend(
-            [
-                line(p["events"][1]),
-                line("Viens avec moi !", True),
-                line(
-                    hero
-                    + " sourit. "
-                    + (
-                        "Demain, une autre aventure pourra commencer."
-                        if last
-                        else "Une voix minuscule appelle derrière le mur. « Enfin, tu m’as trouvé ! »"
-                    )
-                ),
-            ]
-        )
+        segments = compose(story, p, line, attempt, choice, branch)
         choices = (
             (
                 ["Tourner la clé", "Rechercher le gardien"]
@@ -123,6 +99,11 @@ async def run(stage, ctx, attempt):
                 else ["Suivre la lumière", "Attendre la nuit"]
             )
         )
+        if story["current_chapter"] < 11 and (
+            story["profile"].get("quest")
+            or story["chapters"][-1]["draft"].get("segments")
+        ):
+            choices = path_choices(story, branch)
         return dict(
             title=p["title"],
             segments=segments,

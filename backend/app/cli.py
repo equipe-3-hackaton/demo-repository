@@ -1,42 +1,68 @@
 import sys
+from pathlib import Path
+import tempfile
+from app import config as cfg
 import json
 import asyncio
-from app.local import manage
-from app.repositories.supabase import migrate, seed, tx
+from app.repositories.sqlite import migrate, seed, tx
 from app.services.doctor import health, diagnostic
 
 
 def main(command):
     if command == "doctor":
         print(json.dumps(health(), ensure_ascii=False, indent=2))
-    elif command == "stop":
-        manage(stop=True)
     elif command == "seed":
-        manage()
         migrate()
         seed()
         print("Schéma et données fictives prêts.")
     elif command == "smoke":
-        if diagnostic()["errors"]:
-            sys.exit("Configuration incomplète. Vérifier make doctor.")
-        from app.schemas import Request
+        from app.schemas import Request, NewStory
         from app.agents.orchestrator import enqueue, worker
+        from app.api.routes import new_story
 
-        with tx() as db:
-            sid = db.one(
-                "select id from stories where hero='Léo' and parent_id is null"
-            )["id"]
-            run = enqueue(
-                db, sid, Request(choice="Descendre par la trappe", feedback="hard")
-            )
-        asyncio.run(worker(run))
-        with tx() as db:
-            result = db.one(
-                "select id,status,error from generation_runs where id=:id", id=run["id"]
-            )
-            print(result)
-            if result["status"] != "needs_review":
-                sys.exit(1)
+        with tempfile.TemporaryDirectory() as folder:
+            cfg.DATA = Path(folder)
+            migrate()
+            runtime = diagnostic()
+            if runtime["errors"]:
+                sys.exit(" · ".join(runtime["errors"]))
+            with tx() as db:
+                story = new_story(
+                    db,
+                    NewStory(
+                        hero="Iris",
+                        level="CE2",
+                        theme="forest",
+                        length=500,
+                        interests="Le violon",
+                        quest="Réveiller un dragon avec une mélodie",
+                    ),
+                )
+                run = enqueue(
+                    db, story["id"], Request(choice=story["profile"]["quest"]), runtime
+                )
+            asyncio.run(worker(run))
+            with tx() as db:
+                result = db.one(
+                    "select status,error from generation_runs where id=:id",
+                    id=run["id"],
+                )
+                print(result)
+                print(
+                    db.query(
+                        "select stage,provider,model,duration_ms,status from model_calls"
+                    )
+                )
+                for item in db.query("select draft,report from iterations"):
+                    print(
+                        item["draft"]["title"],
+                        item["report"]["word_count"],
+                        "mots",
+                        item["report"]["total"],
+                        "/ 100",
+                    )
+                if result["status"] != "needs_review":
+                    sys.exit(1)
 
 
 if __name__ == "__main__":

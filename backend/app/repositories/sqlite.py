@@ -1,34 +1,31 @@
 import json
-from contextlib import contextmanager
-from uuid import uuid4
-from sqlalchemy import create_engine, text
-from sqlalchemy.engine import URL, make_url
+import sqlite3
+from contextlib import contextmanager, closing
+from uuid import UUID, uuid4
+from pathlib import Path
 from fastapi.encoders import jsonable_encoder
-from app.config import DATABASE, ROOT
-from app.local import SOCKET
+from app import config as cfg
+
+SCHEMA = Path(__file__).with_name("schema.sql")
+SEEDS = cfg.ROOT / "backend/fixtures/stories.json"
+JSON_FIELDS = {
+    "profile",
+    "request",
+    "snapshot",
+    "plan",
+    "draft",
+    "assets",
+    "report",
+    "usage",
+}
+BOOL_FIELDS = {"active", "closed", "confirmed"}
 
 
-def connect(url):
-    address = (
-        make_url(url).set(drivername="postgresql+psycopg")
-        if url
-        else URL.create(
-            "postgresql+psycopg",
-            username="plume",
-            database="postgres",
-            query={"host": str(SOCKET), "port": "55439"},
-        )
-    )
-    return create_engine(
-        address,
-        pool_pre_ping=True,
-        hide_parameters=True,
-        connect_args={"connect_timeout": 5, "prepare_threshold": None},
-    )
-
-
-engine = connect(DATABASE)
-schema = "plume"
+def decode(row):
+    return {
+        k: json.loads(v) if k in JSON_FIELDS else bool(v) if k in BOOL_FIELDS else v
+        for k, v in dict(row).items()
+    }
 
 
 def dump(obj):
@@ -44,22 +41,17 @@ class Repo:
         self.conn = conn
 
     def query(self, sql, **params):
-        result = self.conn.execute(text(sql), params)
-        return (
-            jsonable_encoder([dict(row) for row in result.mappings()])
-            if result.returns_rows
-            else []
-        )
+        bound = {k: str(v) if isinstance(v, UUID) else v for k, v in params.items()}
+        return [decode(row) for row in self.conn.execute(sql, bound)]
 
     def one(self, sql, **params):
         return next(iter(self.query(sql, **params)), None)
 
     def insert(self, table, **values):
         # Only internal column and table names. Bind all values.
-        args = [
-            f"cast(:{k} as jsonb)" if isinstance(v, (dict, list)) else f":{k}"
-            for k, v in values.items()
-        ]
+        if table not in ("relationships", "vocab_seen"):
+            values.setdefault("id", uid())
+        args = [":" + k for k in values]
         params = {
             k: dump(v) if isinstance(v, (dict, list)) else v for k, v in values.items()
         }
@@ -69,32 +61,46 @@ class Repo:
         )
 
 
+def connect():
+    cfg.DATA.mkdir(exist_ok=True, parents=True)
+    conn = sqlite3.connect(cfg.DATA / "plume.sqlite3", timeout=8)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
 @contextmanager
 def tx():
-    with engine.begin() as conn:
-        conn.exec_driver_sql(f"set local search_path = {schema}, pg_catalog")
+    # Keep transactions short. BEGIN IMMEDIATE serializes validation and revision checks.
+    with closing(connect()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
         yield Repo(conn)
 
 
 def migrate():
-    with tx() as db:
-        existing = db.query(
-            "select table_name from information_schema.tables where table_schema=:schema",
-            schema=schema,
-        )
-        print(f"Schéma {schema} · {len(existing)} tables avant migration")
-        for path in sorted((ROOT / "supabase/migrations").glob("*.sql")):
-            db.conn.exec_driver_sql(path.read_text().replace("plume", schema))
+    with closing(connect()) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.executescript(SCHEMA.read_text())
 
 
-def create_story(db, hero, universe, theme, number, level, summary, a, b, traits):
+def create_story(
+    db, hero, universe, theme, number, level, summary, a, b, traits, answers=None
+):
     profile = dict(
         level=level,
         feedback="hard" if theme == "castle" else "perfect",
         line=8 if level == "CP" else 10,
         new=4 if level == "CP" else 6,
         font=17,
+        length=500,
     )
+    if answers:
+        profile.update(answers, feedback="perfect")
+        profile["line"], profile["new"], profile["font"] = {
+            "starting": (7, 4, 20),
+            "steady": (10, 6, 18),
+            "fluent": (15, 9, 16),
+        }[answers["reading"]]
     story = db.insert(
         "stories",
         hero=hero,
@@ -121,6 +127,8 @@ def create_story(db, hero, universe, theme, number, level, summary, a, b, traits
             traits="Petit chat noir",
             ref="cat.png",
         )
+    if number == 0:
+        return story
     for n in sorted({1, number}):
         chapter = db.insert(
             "chapters",
@@ -154,7 +162,7 @@ def create_story(db, hero, universe, theme, number, level, summary, a, b, traits
 
 def seed():
     with tx() as db:
-        for row in json.loads((ROOT / "supabase/seeds/stories.json").read_text()):
+        for row in json.loads(SEEDS.read_text()):
             if not db.one(
                 "select id from stories where hero=:hero and parent_id is null",
                 hero=row[0],
@@ -162,10 +170,8 @@ def seed():
                 create_story(db, *row)
 
 
-def state(db, sid, lock=False):
-    story = db.one(
-        "select * from stories where id=:sid" + (" for update" if lock else ""), sid=sid
-    )
+def state(db, sid):
+    story = db.one("select * from stories where id=:sid", sid=sid)
     if not story:
         from fastapi import HTTPException
 

@@ -1,9 +1,8 @@
 from io import BytesIO
 import re
-import httpx
 from PIL import Image, ImageOps
 from app import config as cfg
-from app.repositories.supabase import uid
+from app.repositories.sqlite import uid
 
 FIXTURES = cfg.ROOT / "backend/fixtures"
 
@@ -28,39 +27,12 @@ def clean(raw, mime=None):
         return buf.getvalue()
 
 
-def storage(method, name, raw=None):
-    if (
-        not cfg.URL.startswith("https://")
-        or not cfg.KEY
-        or not re.fullmatch(r"[a-zA-Z0-9_-]+", cfg.BUCKET)
-    ):
-        raise RuntimeError("Storage privé non configuré")
-    url = f"{cfg.URL}/storage/v1/object/{cfg.BUCKET}/{name}"
-    resp = httpx.request(
-        method,
-        url,
-        headers={
-            "Authorization": "Bearer " + cfg.KEY,
-            "apikey": cfg.KEY,
-            "Content-Type": "image/png",
-            "x-upsert": "false",
-        },
-        content=raw,
-        timeout=25,
-    )
-    resp.raise_for_status()
-    return resp.content
-
-
 def save(raw):
     name = uid() + ".png"
-    if cfg.DATABASE:
-        storage("POST", name, raw)
-    else:
-        folder = cfg.DATA / "assets"
-        folder.mkdir(exist_ok=True, parents=True)
-        with (folder / name).open("xb") as file:
-            file.write(raw)
+    folder = cfg.DATA / "assets"
+    folder.mkdir(exist_ok=True, parents=True)
+    with (folder / name).open("xb") as file:
+        file.write(raw)
     return name
 
 
@@ -69,8 +41,4 @@ def read(name):
         raise ValueError("Nom")
     if (FIXTURES / name).is_file():
         return (FIXTURES / name).read_bytes()
-    return (
-        storage("GET", name)
-        if cfg.DATABASE
-        else (cfg.DATA / "assets" / name).read_bytes()
-    )
+    return (cfg.DATA / "assets" / name).read_bytes()

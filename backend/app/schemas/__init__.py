@@ -17,6 +17,8 @@ class Model(BaseModel):
 
 class Request(Model):
     choice: Short
+    expected_revision: int | None = None
+    length: Literal[350, 500, 700] | None = None
     feedback: Literal["hard", "perfect", "easy"] = "perfect"
     threshold: int = Field(
         default=int(env("SCORE_THRESHOLD") or env("MIN_QUALITY_SCORE") or 85),
@@ -37,6 +39,13 @@ class Rejection(Model):
 
 class NewStory(Model):
     hero: str = Field(min_length=1, max_length=32)
+    age: int = Field(default=8, ge=6, le=12)
+    reading: Literal["starting", "steady", "fluent"] = "steady"
+    length: Literal[350, 500, 700] = 500
+    interests: str = Field(default="", max_length=150)
+    personality: Short = "Curiosité"
+    tone: Short = "Mystère"
+    quest: str = Field(default="", max_length=150)
     theme: Literal["castle", "forest", "sea", "space"]
     level: Literal["CP", "CE1", "CE2", "CM1", "CM2", "6e"]
 
@@ -64,7 +73,7 @@ class Segment(Model):
 
 class Draft(Model):
     title: Short
-    segments: list[Segment] = Field(min_length=3, max_length=18)
+    segments: list[Segment] = Field(min_length=3, max_length=36)
     choices: list[Short] = Field(max_length=2)
     summary: Line
 

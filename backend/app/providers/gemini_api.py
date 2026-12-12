@@ -1,4 +1,46 @@
+import base64
 from app import config as cfg
+from app.providers.antigravity import ProviderError
+
+
+async def generate_scene(client, prompt, model, images):
+    content = [dict(type="text", text=prompt)]
+    content.extend(
+        dict(
+            type="image",
+            mime_type="image/png",
+            data=base64.b64encode(raw).decode("ascii"),
+        )
+        for raw in images
+    )
+    try:
+        result = await client.interactions.create(
+            model=model,
+            input=content,
+            store=False,
+            automatic_continuation=False,
+            response_format=dict(type="image", aspect_ratio="3:2", image_size="1K"),
+        )
+    except Exception as exc:
+        code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+        if code == 429:
+            raise ProviderError(
+                "Quota Gemini Images atteint. Vérifier le projet dans AI Studio."
+            ) from exc
+        raise ProviderError(
+            "Génération d’image refusée. Vérifier la clé, la facturation et le modèle dans AI Studio."
+        ) from exc
+    if not result.output_image or not result.output_image.data:
+        raise ProviderError("Gemini n’a renvoyé aucune illustration pour cette scène.")
+    usage = dict(images=1)
+    if result.usage:
+        usage.update(
+            input_tokens=result.usage.total_input_tokens,
+            output_tokens=result.usage.total_output_tokens,
+            thinking_tokens=result.usage.total_thought_tokens,
+            total_tokens=result.usage.total_tokens,
+        )
+    return base64.b64decode(result.output_image.data), usage
 
 
 async def run(prompt, schema, model, images):
@@ -7,7 +49,7 @@ async def run(prompt, schema, model, images):
 
     if not cfg.GEMINI or not model:
         raise ValueError("Gemini non configuré")
-    if not schema and len(images) > int(cfg.env("IMAGE_MAX_REFERENCES") or 0):
+    if not schema and len(images) > int(cfg.env("IMAGE_MAX_REFERENCES") or 8):
         raise ValueError("Limite de références")
     parts = [prompt] + [
         types.Part.from_bytes(data=img, mime_type="image/png") for img in images
@@ -25,6 +67,8 @@ async def run(prompt, schema, model, images):
         retry_options=types.HttpRetryOptions(attempts=1),
     )
     async with genai.Client(api_key=cfg.GEMINI, http_options=http).aio as client:
+        if not schema and model.startswith("gemini-nano-banana"):
+            return await generate_scene(client, prompt, model, images)
         res = await client.models.generate_content(
             model=model, contents=parts, config=types.GenerateContentConfig(**options)
         )

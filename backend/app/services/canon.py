@@ -85,6 +85,18 @@ def audit(story, draft, report):
                 correction="Raccourcir les répliques et simplifier les mots.",
             )
         )
+    word_count = len(re.findall(r"\b[^\W_]+(?:[’'’-][^\W_]+)*\b", text))
+    target = story["profile"].get("length")
+    if target and word_count < target * 0.85:
+        issues.append(
+            dict(
+                category="reading",
+                blocking=True,
+                reason=f"Lettre trop courte ({word_count} mots).",
+                target="writer",
+                correction=f"Développer les scènes et les dialogues pour atteindre {target} mots. Garder les répliques enfant courtes.",
+            )
+        )
     for element in story["world_elements"]:
         if element["name"].casefold() not in text.casefold():
             issues.append(
@@ -100,9 +112,15 @@ def audit(story, draft, report):
         i["blocking"] or i["category"] in ("canon", "safety") for i in issues
     )
     weights = dict(engagement=3, canon=2.5, visual=2, reading=1.5, choice=1)
+    if scores["visual"] is None:
+        del weights["visual"]
     return dict(
         report,
-        total=sum(scores[k] * w for k, w in weights.items()),
+        total=round(
+            sum(scores[k] * w for k, w in weights.items()) * 10 / sum(weights.values()),
+            1,
+        ),
         safe=safe,
         vocab=vocab,
+        word_count=word_count,
     )

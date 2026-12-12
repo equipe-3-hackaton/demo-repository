@@ -3,45 +3,49 @@ import time
 from pathlib import Path
 import httpx
 from app import config as cfg
-from app.repositories.supabase import tx, dump
+from app.repositories.sqlite import tx, dump
 from app.services.costs import estimate, total
-from . import antigravity, gemini_api, mock
+from . import antigravity, gemini_api, mock, ollama
 
 PROMPTS = Path(__file__).parents[1] / "prompts"
 
 
-async def ollama(prompt, schema, model, images):
-    async with httpx.AsyncClient(timeout=cfg.CALL_TIMEOUT) as client:
-        res = await client.post(
-            "http://127.0.0.1:11434/api/generate",
-            json=dict(
-                model=model,
-                prompt=prompt,
-                format=schema.model_json_schema(),
-                stream=False,
-            ),
+def prompt_context(context):
+    """Send prior summaries and canon, not full letters and image prompts."""
+    story = context.get("story")
+    if not story or not story["chapters"]:
+        return context
+    chapters = [
+        dict(
+            number=c["number"], title=c["draft"]["title"], summary=c["draft"]["summary"]
         )
-        res.raise_for_status()
-        data = res.json()
-        return data["response"], dict(
-            input_tokens=data.get("prompt_eval_count"),
-            output_tokens=data.get("eval_count"),
-        )
+        for c in story["chapters"]
+    ]
+    return dict(
+        context,
+        story=dict(
+            story,
+            chapters=chapters,
+            vocab_seen=[v["word"] for v in story["vocab_seen"]],
+        ),
+    )
 
 
 class Task:
-    def __init__(self, run_id=None):
+    def __init__(self, run_id=None, providers=None, models=None):
+        self.models = models or cfg.MODELS
+        self.providers = providers or cfg.PROVIDERS
         self.id = run_id
         self.attempt = 0
 
     async def call(self, stage, schema, context, kind="text", images=()):
-        provider = cfg.PROVIDERS[kind]
-        model = cfg.MODELS[kind]
+        provider = self.providers[kind]
+        model = self.models[kind] if provider != "demo" else "trame-locale-v2"
         prompt = (
             (PROMPTS / "common.v1.txt").read_text()
             + (PROMPTS / (stage + ".v1.txt")).read_text()
             + "\nDONNÉES JSON\n"
-            + dump(context)
+            + dump(prompt_context(context))
         )
         try:
             try:
@@ -85,7 +89,15 @@ class Task:
         try:
             async with asyncio.timeout(cfg.CALL_TIMEOUT + 2):
                 if provider == "demo":
+                    if not cfg.TEST_FIXTURES:
+                        raise antigravity.ProviderError(
+                            "Simulation réservée aux tests."
+                        )
                     result = await mock.run(stage, context, self.attempt)
+                elif provider == "ollama":
+                    result, usage = await ollama.run(
+                        prompt, schema, model, images, stage, context
+                    )
                 else:
                     if provider == "gemini" and cfg.env("MAX_COST_EUR_PER_RUN"):
                         with tx() as db:
@@ -120,7 +132,6 @@ class Task:
                     function = {
                         "antigravity": antigravity.run,
                         "gemini": gemini_api.run,
-                        "ollama": ollama,
                     }[provider]
                     result, usage = await function(prompt, schema, model, images)
                 if schema:

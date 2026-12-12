@@ -4,6 +4,12 @@ export type Profile = {
   line: number;
   new: number;
   font: number;
+  length: number;
+  quest: string;
+  age?: number;
+  interests?: string;
+  tone?: string;
+  personality?: string;
 };
 export type Story = {
   id: string;
@@ -60,9 +66,10 @@ export type Iteration = {
   plan: { consequence: string };
   report: {
     safe: boolean;
+    word_count: number;
     passed: boolean;
     total: number;
-    scores: Record<string, number>;
+    scores: Record<string, number | null>;
     vocab: { new: string[] };
     safety_pass: boolean;
     issues: {
@@ -91,8 +98,14 @@ export type Run = {
   selected_id: string;
   base_revision: number;
   error?: string;
-  request: { choice: string; providers: Record<string, string> };
+  request: {
+    choice: string;
+    feedback: string;
+    models: Record<string, string>;
+    providers: Record<string, string>;
+  };
   calls: {
+    attempt: number;
     stage: string;
     model: string;
     duration_ms: number;
@@ -110,10 +123,13 @@ export type Run = {
 };
 export type Health = {
   database: boolean;
-  supabase: boolean | null;
+  storage_mode: string;
   agy: boolean;
+  quota?: { remaining: number; reset: string | null } | null;
+  models: Record<string, string>;
   providers: Record<string, string>;
   gemini_key: boolean;
+  image_requested: boolean;
   paid_fallback: boolean;
   errors: string[];
 };

@@ -6,25 +6,26 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from app import config as cfg
 from app.agents.orchestrator import tasks
+from app.services.doctor import start_local
 from app.api.routes import api, health
-from app.repositories.supabase import tx
-from app.local import manage
+from app.repositories.sqlite import tx, migrate
 
 
 @asynccontextmanager
 async def lifespan(app):
-    try:
-        manage()
-        with tx() as db:
-            db.query("""update generation_runs set status='interrupted',stage='Interrompu',ended_at=clock_timestamp()
-                     where status in ('running','queued')""")
-    except Exception:
-        print("Base indisponible. Vérifier make doctor et make seed.")
+    migrate()
+    with tx() as db:
+        db.query("""update generation_runs set status='interrupted',stage='Interrompu',
+                  ended_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') where status in ('queued','running')""")
+    local = await asyncio.to_thread(start_local)
     yield
     pending = list(tasks.values())
     for task in pending:
         task.cancel()
     await asyncio.gather(*pending, return_exceptions=True)
+    if local and local.poll() is None:
+        local.terminate()
+        await asyncio.to_thread(local.wait)
 
 
 app = FastAPI(lifespan=lifespan)
@@ -59,9 +60,7 @@ async def protect(request: Request, call_next):
         return await call_next(request)
     except Exception:
         return JSONResponse(
-            {
-                "detail": "Opération impossible. Vérifier make doctor, la configuration et make seed."
-            },
+            {"detail": "Opération impossible. Vérifier make doctor, la configuration."},
             503,
         )
 

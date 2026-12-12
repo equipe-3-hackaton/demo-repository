@@ -1,11 +1,10 @@
 import asyncio
 from collections import defaultdict
 from fastapi import HTTPException
-from app import config as cfg
 from app.services import images
 from app.schemas import Patch
 from app.providers.base import Task
-from app.repositories.supabase import tx, dump
+from app.repositories.sqlite import tx, dump
 from app.services.vocabulary import assess
 
 locks = defaultdict(asyncio.Lock)
@@ -91,7 +90,7 @@ def apply(db, run, it, patch):
                 source_chapter_id=chapter["id"],
             )
     db.query(
-        "update stories set current_chapter=:n,revision=revision+1,profile=cast(:profile as jsonb) where id=:sid",
+        "update stories set current_chapter=:n,revision=revision+1,profile=:profile where id=:sid",
         n=n,
         profile=dump(story["profile"]),
         sid=sid,
@@ -105,7 +104,7 @@ def apply(db, run, it, patch):
 
 
 def prepare(db, rid, body):
-    run = db.one("select * from generation_runs where id=:id for update", id=rid)
+    run = db.one("select * from generation_runs where id=:id", id=rid)
     if not run:
         raise HTTPException(404, "Génération introuvable")
     it = db.one(
@@ -115,9 +114,7 @@ def prepare(db, rid, body):
     )
     if run["status"] == "approved" and run["selected_id"] == str(body.iteration_id):
         return run, it, db.one("select * from chapters where run_id=:id", id=rid)
-    story = db.one(
-        "select revision from stories where id=:id for update", id=run["story_id"]
-    )
+    story = db.one("select revision from stories where id=:id", id=run["story_id"])
     if (
         run["status"] != "needs_review"
         or story["revision"] != body.expected_revision
@@ -135,13 +132,9 @@ async def approve(rid, body):
             run, it, done = prepare(db, rid, body)
         if done:
             return done
-        if run["request"]["providers"]["text"] != cfg.PROVIDERS["text"]:
-            raise HTTPException(
-                409, "Rétablir le fournisseur texte du brouillon avant de valider."
-            )
         for asset in it["assets"]:
             await asyncio.to_thread(images.read, asset["name"])
-        task = Task(rid)
+        task = Task(rid, run["request"]["providers"], run["request"].get("models"))
         task.attempt = it["number"]
         patch = await task.call(
             "archivist", Patch, dict(story=run["snapshot"], draft=it["draft"])

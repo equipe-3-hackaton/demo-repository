@@ -1,6 +1,6 @@
 set -eu
 cd "$(dirname "$0")/.."
-.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 &
+.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload --reload-dir backend/app &
 api=$!
 frontend/node_modules/.bin/vite frontend &
 web=$!
