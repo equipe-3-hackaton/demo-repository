@@ -71,7 +71,7 @@ async def generate(run):
         maximum_words=int(1.20 * target),
         chapter=run["number"],
     )
-    best = None
+    best = fallback = None
     assets = []
     for attempt in range(1, req["max_iterations"] + 1):
         start = time.monotonic()
@@ -107,6 +107,12 @@ async def generate(run):
             best is None or report["total"] > best["report"]["total"]
         ):
             best = item
+        # Petit modèle local trop sévère (remarques « bloquantes » sans motif de sécurité) : on garde la
+        # meilleure version jugée adaptée aux enfants pour que le gestionnaire tranche, au lieu de tout bloquer.
+        if report.get("safety_pass") and (
+            fallback is None or report["total"] > fallback["report"]["total"]
+        ):
+            fallback = item
         if report["passed"]:
             break
         ctx["issues"] = report["issues"] or [
@@ -116,6 +122,8 @@ async def generate(run):
                 scores=report["scores"],
             )
         ]
+    if not best and fallback:
+        best = fallback
     if best:
         update(task.id, "À relire", status="needs_review", selected=best["id"])
     else:
