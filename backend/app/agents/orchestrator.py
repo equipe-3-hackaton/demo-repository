@@ -109,7 +109,10 @@ async def generate(run):
             best = item
         # Petit modèle local trop sévère (remarques « bloquantes » sans motif de sécurité) : on garde la
         # meilleure version jugée adaptée aux enfants pour que le gestionnaire tranche, au lieu de tout bloquer.
-        if report.get("safety_pass") and (
+        if (
+            report.get("safety_pass")
+            and not any(i["category"] in ("canon", "safety") for i in report["issues"])
+        ) and (
             fallback is None or report["total"] > fallback["report"]["total"]
         ):
             fallback = item
